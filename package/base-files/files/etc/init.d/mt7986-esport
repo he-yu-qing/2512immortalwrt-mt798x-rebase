@@ -1,0 +1,203 @@
+#!/bin/sh /etc/rc.common
+
+START=99
+STOP=10
+
+# =========================================================
+# MT7986 ESPORT STABLE TUNING V3.3
+#
+# MT7986A + MT7976C
+# ImmortalWrt 25.12
+# Kernel 6.12
+#
+# HNAT / PPE / WED friendly
+# HomeProxy + sing-box friendly
+# =========================================================
+
+
+CPU0=1
+CPU1=2
+CPU2=4
+CPU3=8
+
+
+log()
+{
+    logger -t MT7986-ESPORT "$1"
+}
+
+
+wait_net()
+{
+    i=0
+
+    while [ $i -lt 15 ]
+    do
+        [ -d /sys/class/net/eth0 ] && break
+        sleep 1
+        i=$((i+1))
+    done
+}
+
+
+set_irq()
+{
+    pattern="$1"
+    mask="$2"
+
+    for irq in $(grep -Ei "$pattern" /proc/interrupts | awk '{print $1}' | tr -d ':')
+    do
+        [ -e /proc/irq/$irq/smp_affinity ] || continue
+
+        echo "$mask" > /proc/irq/$irq/smp_affinity 2>/dev/null
+    done
+}
+
+
+bind()
+{
+    proc="$1"
+    mask="$2"
+
+    for pid in $(pidof "$proc" 2>/dev/null)
+    do
+        taskset -p "$mask" "$pid" >/dev/null 2>&1
+    done
+}
+
+
+start()
+{
+
+log "MT7986 esport tuning start"
+
+
+wait_net
+
+
+############################
+# Kernel network tuning
+############################
+
+
+echo 8192 > /proc/sys/net/core/netdev_max_backlog
+
+echo 4096 > /proc/sys/net/core/somaxconn
+
+echo 3 > /proc/sys/net/ipv4/tcp_fastopen
+
+echo 1 > /proc/sys/net/ipv4/tcp_mtu_probing
+
+
+############################
+# Memory
+############################
+
+
+echo 5 > /proc/sys/vm/swappiness
+
+echo 80 > /proc/sys/vm/vfs_cache_pressure
+
+
+
+############################
+# IRQ affinity
+############################
+
+
+# Ethernet GMAC/PPE
+set_irq "15100000\.ethernet|gmac|ppe" $CPU1
+
+
+# WiFi/WED
+set_irq "wifi|wlan|mtk_wmac|wed|warp|mt76" c
+
+
+
+############################
+# Disable software steering
+# 保留MTK硬件加速
+############################
+
+
+for dev in /sys/class/net/*
+do
+
+    [ -d "$dev/queues" ] || continue
+
+
+    for q in "$dev"/queues/rx-*
+    do
+        [ -e "$q/rps_cpus" ] || continue
+        echo 0 > "$q/rps_cpus" 2>/dev/null
+    done
+
+
+    for q in "$dev"/queues/tx-*
+    do
+        [ -e "$q/xps_cpus" ] || continue
+        echo 0 > "$q/xps_cpus" 2>/dev/null
+    done
+
+done
+
+
+
+############################
+# CPU affinity
+############################
+
+
+bind procd $CPU0
+
+bind logd $CPU0
+
+bind ubusd $CPU0
+
+
+bind netifd $CPU1
+
+
+# WiFi
+bind hostapd c
+
+bind wpa_supplicant c
+
+
+# Proxy
+bind sing-box c
+
+bind homeproxy c
+
+
+# media
+bind msd_lite $CPU1
+
+
+
+############################
+# eMMC
+############################
+
+
+mount -o remount,noatime,lazytime,commit=30 /overlay 2>/dev/null
+
+
+if [ -e /sys/block/mmcblk0/queue/scheduler ]
+then
+    echo mq-deadline > /sys/block/mmcblk0/queue/scheduler 2>/dev/null
+fi
+
+
+log "MT7986 esport tuning applied"
+
+}
+
+
+
+stop()
+{
+
+log "MT7986 esport tuning stopped"
+
+}
